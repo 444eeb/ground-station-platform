@@ -25,6 +25,14 @@ RUN groupadd --system app && useradd --system --gid app --no-create-home app
 COPY --from=build --chown=app:app /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
+# Security: apply Debian fixes (e.g. libzstd1) and remove pip + its bundled wheel.
+# The app runs from /app/.venv and never needs pip at runtime; pip vendors
+# urllib3/msgpack, which Trivy flagged HIGH.
+RUN apt-get update \
+ && apt-get upgrade -y \
+ && rm -rf /var/lib/apt/lists/* \
+ && /usr/local/bin/python -m pip uninstall -y pip \
+ && rm -rf /usr/local/lib/python3*/ensurepip/_bundled
 USER app
 EXPOSE 8080
 
