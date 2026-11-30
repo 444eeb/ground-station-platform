@@ -120,3 +120,29 @@ later improvement.
 ## Deterministic tests
 Tests use a fixed TLE and a frozen clock instead of live data, so they give
 the same result every run and don't depend on the network.
+
+## SHA-pinned Actions and checksum-pinned tools
+Git tags can be moved. In March 2026 the trivy-action repository was
+compromised and its tags were force-pushed to malicious code
+(GHSA-69fq-xp46-6x23), so anyone using a tag ran the attacker's code. Every
+Action here is pinned to a full commit SHA, with the version in a comment,
+and gitleaks and Trivy are downloaded directly and checked against a
+SHA-256 before they run. Dependabot proposes updates, and I check its SHAs
+against the official tags before merging.
+
+## Least-privilege workflow token
+The workflow's GitHub token only has `contents: read`, and checkout uses
+`persist-credentials: false`, so the token isn't left on the runner's disk
+for later steps.
+
+## No pip in the runtime image
+The app runs from its own virtual environment, so pip is only needed while
+building. Removing it from the runtime image cleared HIGH vulnerabilities
+in packages pip bundles, and leaves less software in the image that could
+be exploited.
+
+## Protected main branch
+`main` requires a pull request and all three CI checks, and blocks force
+pushes and deletion. Required approvals is 0 because I'm the only
+contributor, but every change, including mine and Dependabot's, still has
+to pass CI.

@@ -99,3 +99,52 @@ security controls:
   part of the design.
 - The container logs showed health checks from 127.0.0.1 (inside the
   container) and my request from 172.17.0.1 (Docker's bridge gateway).
+
+## Stage 3 — CI with GitHub Actions (30 Nov 2026)
+
+**What I did**
+- Added a GitHub Actions workflow with three jobs: lint and test (ruff,
+  pytest), secret scan (gitleaks over the full git history), and build and
+  scan (Docker build, a smoke test that waits for "healthy", calls /passes
+  and checks the container isn't running as root, then Trivy scans of the
+  Dockerfile and the image). The workflow was written with AI assistance;
+  I reviewed it, checked the pins myself and ran it.
+- Pinned every Action to a full commit SHA, and installed gitleaks and Trivy
+  from release tarballs checked against hard-coded SHA-256 checksums. I
+  confirmed the SHAs with a small script that asks GitHub which commit each
+  tag points to (`git ls-remote`), and the checksums against the official
+  checksum files.
+- Limited the workflow's token to `contents: read`.
+- Added Dependabot for GitHub Actions, uv and Docker.
+- Protected `main` with a ruleset: changes must go through a pull request,
+  all three checks must pass, and force pushes and deletion are blocked. I
+  tested it by pushing an empty commit straight to `main`, and GitHub
+  rejected it (GH013).
+- Reviewed and merged Dependabot's first PR (actions/checkout v6.1.0 to
+  v7.0.1, setup-uv v7.6.0 to v10.4.0) after confirming with my own script
+  that its new SHAs matched the official tags.
+
+**What went wrong**
+- Before CI had ever run, a local Trivy scan found 6 HIGH vulnerabilities,
+  so the pipeline would have failed. None were in my app's dependencies.
+  Searching inside the image showed that urllib3 and msgpack were copies
+  bundled inside pip, which comes with the python:3.14-slim base image.
+  setuptools also disappeared with the same fix, so it came from pip too.
+  The sixth was Debian's libzstd1, which already had a fix available. I
+  applied OS updates in the runtime stage and removed pip and its bundled
+  wheel, because the app runs from its own virtual environment and never
+  uses pip. The re-scan showed 0, and the app still started healthy.
+- My first rebuild failed because I accidentally pasted a `nano` command
+  into the Dockerfile. Trivy then scanned the old image with the same tag,
+  which made it look as if the fix hadn't worked.
+- The Dockerfile puts the app's virtual environment first on PATH before
+  the cleanup step, so `python -m pip` would have run the venv's Python,
+  which has no pip. I called the base image's Python by its full path.
+
+**What I learned**
+- An image scan reports everything in the image, not just my code. Finding
+  where each package actually lives comes before choosing a fix.
+- When a build fails, the old image with the same tag is still there, so
+  always check the build finished before trusting a scan.
+- Dependabot PRs still need reviewing: a pinned SHA is only as trustworthy
+  as the check behind it.
