@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege: the workflow can only read the repo. No job needs more.
+permissions:
+  contents: read
+
+# If you push again while a run is in progress, cancel the old run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Security tools are pinned to an exact version AND an exact SHA-256 checksum,
+  # so a tampered release (like the Trivy compromise of March 2026) fails the build.
+  TRIVY_VERSION: "0.76.2"
+  TRIVY_SHA256: "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+
+jobs:
+  lint-and-test:
+    name: Lint and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Check out code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+
+      - name: Install dependencies (exactly as locked)
+        run: uv sync --locked
+
+      - name: Lint (ruff)
+        run: uv run ruff check .
+
+      - name: Check formatting (ruff)
+        run: uv run ruff format --check .
+
+      - name: Run tests (pytest)
+        run: uv run pytest -v
+
+  secret-scan:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out code (full history)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks (checksum verified)
+        run: |
+          file="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSLO "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${file}"
+          echo "${GITLEAKS_SHA256}  ${file}" | sha256sum --check
+          tar -xzf "${file}" gitleaks
+          sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
+
+      - name: Scan the whole git history for secrets
+        run: gitleaks git --redact --verbose .
+
+  build-and-scan:
+    name: Build and scan image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: lint-and-test
+    steps:
+      - name: Check out code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Build Docker image
+        run: docker build -t ground-station:ci app
+
+      - name: Smoke test the container
+        run: |
+          docker run -d --name gs -p 8080:8080 ground-station:ci
+          for i in $(seq 1 30); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' gs)"
+            echo "health: ${status}"
+            [ "${status}" = "healthy" ] && break
+            sleep 2
+          done
+          [ "${status}" = "healthy" ] || { docker logs gs; exit 1; }
+          curl -fsS "http://localhost:8080/passes?lat=51.5072&lon=-0.1276" | jq '.count, .tle_stale'
+          test "$(docker exec gs id -u)" != "0" || { echo "Container is running as root"; exit 1; }
+          docker rm -f gs
+
+      - name: Install Trivy (checksum verified)
+        run: |
+          file="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSLO "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${file}"
+          echo "${TRIVY_SHA256}  ${file}" | sha256sum --check
+          tar -xzf "${file}" trivy
+          sudo install -m 0755 trivy /usr/local/bin/trivy
+
+      - name: Scan Dockerfile for misconfigurations
+        run: trivy config --exit-code 1 --severity HIGH,CRITICAL app
+
+      - name: Scan image for vulnerabilities
+        # Fail only on HIGH/CRITICAL issues that have a fix available.
+        run: trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed ground-station:ci
