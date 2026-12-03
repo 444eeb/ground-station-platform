@@ -263,3 +263,10 @@ pki/**/private/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Stage 4 PKI: CA database/state files and CSRs (not secret, just runtime state)
+pki/*/index.txt*
+pki/*/serial*
+pki/*/crlnumber*
+pki/*/newcerts/
+pki/*/csr/

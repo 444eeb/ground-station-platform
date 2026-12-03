@@ -148,3 +148,28 @@ security controls:
   always check the build finished before trusting a scan.
 - Dependabot PRs still need reviewing: a pinned SHA is only as trustworthy
   as the check behind it.
+
+## Stage 4 – PKI lab: my own CA, TLS and mTLS with nginx (3 Dec 2026)
+
+**What I did**
+- Built a two-tier PKI with OpenSSL 3.5.5: a root CA (ECDSA P-384, encrypted key, 10 years) that signed one intermediate CA (P-384, `pathlen:0`, 5 years).
+- Issued 90-day P-256 certs from the intermediate: a server cert for localhost, 127.0.0.1 and ::1, and a client cert. Checked them with `openssl verify`, including that the server cert is refused for client use (`unsuitable certificate purpose`).
+- Ran nginx 1.30.8 in Docker Compose in front of the Ground Station API, published only on 127.0.0.1:8443. With curl and `openssl s_client` I confirmed TLS 1.3, `Verification: OK`, and that nginx sends the leaf and intermediate but not the root.
+- Turned on mTLS: no client cert gave 400, my client cert gave 200, and the server cert used as a client cert gave 400. A custom nginx log format records each client's name and verification result.
+- Simulated a key compromise: revoked the client cert, published CRLs and set `ssl_crl` in nginx. The same cert that worked before was rejected (`certificate revoked`). I issued a replacement with a new key and it was accepted.
+
+**What went wrong**
+- My first ignore check only printed `!! pki/`, which didn't prove which rule matched. I re-tested with a file outside `private/` and `git check-ignore -v` to confirm only `pki/**/private/` ignores keys.
+- Creating the intermediate key failed with `Verify failure` (the two passphrases didn't match). OpenSSL wrote nothing, so I reran it one command at a time and chained `chmod` with `&&` so it only runs on success.
+- A Docker image list I checked said nginx 1.30.6, but the image I pulled reported 1.30.8. I now record the version from `nginx -v` and the image digest rather than trusting a list.
+
+**What I learned**
+- Why intermediates exist: the root key is used only to sign the intermediate and CRLs, and an intermediate can be revoked and replaced without touching anyone's trust store.
+- `copy_extensions = none` plus fixed SANs and EKU in the CA config stop a CSR from asking for CA powers or extra names.
+- nginx's `ssl_verify_depth` defaults to 1, which is too short for a leaf → intermediate → root chain.
+- With `ssl_crl`, nginx checks revocation for every CA in the chain, so the root needs a CRL too, even an empty one. CRLs expire, and an expired CRL would lock out every client.
+- TLS 1.3 negotiated `X25519MLKEM768`, a hybrid post-quantum key exchange, by default with OpenSSL 3.5 and nginx 1.30.
+
+The OpenSSL configs, nginx and Compose files and commands were drafted with AI assistance; I ran every step and checked each result myself.
+
+Screenshots: `stage4-tls-chain.png`, `stage4-mtls-tests.png`, `stage4-crl-revoked.png`, `stage4-cert-replaced.png`.

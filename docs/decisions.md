@@ -146,3 +146,12 @@ be exploited.
 pushes and deletion. Required approvals is 0 because I'm the only
 contributor, but every change, including mine and Dependabot's, still has
 to pass CI.
+
+## Stage 4 – PKI lab
+- **Two-tier CA.** Root CA (ECDSA P-384, AES-256-encrypted key, 10 years) only signs the intermediate and CRLs. Intermediate CA (P-384, `pathlen:0`, 5 years) issues every leaf cert, so it can be revoked and replaced without changing what clients trust.
+- **The CA decides what goes in a cert.** `copy_extensions = none`; SANs and Extended Key Usage come from the CA config (`server_cert`: serverAuth for localhost, 127.0.0.1, ::1; `client_cert`: clientAuth). A CSR cannot request `CA:TRUE` or extra names.
+- **Short-lived leaf certs (90 days, P-256).** Leaf keys are unencrypted so nginx can start unattended; they are protected by `chmod 600`, the `pki/**/private/` ignore rule, and the gitleaks/detect-private-key pre-commit hooks.
+- **Committed:** OpenSSL configs, public certs, CRLs. **Not committed:** private keys, CSRs, CA database files (`index.txt`, `serial`, `crlnumber`, `newcerts/`).
+- **nginx image:** `nginx:1.30-alpine` (1.30 is the current stable branch). Running version 1.30.8, digest at pull time `nginx@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3`. Published on 127.0.0.1 only.
+- **mTLS:** `ssl_verify_client on`, `ssl_verify_depth 2` (nginx's default of 1 is too short for leaf → intermediate → root), client CA file = intermediate + root.
+- **Revocation by CRL**, with CRLs for both the intermediate and the root (nginx checks every CA in the chain). Operational risk: CRLs expire after 30 days (next update 1 Jan 2027); if not regenerated, every client cert is rejected. OCSP not used; it is unnecessary for a local lab.
