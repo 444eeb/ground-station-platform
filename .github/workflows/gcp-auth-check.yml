@@ -1,0 +1,49 @@
+name: GCP auth check
+
+on:
+  pull_request:
+    paths:
+      - "infra/**"
+      - ".github/workflows/gcp-auth-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # lets the job request a GitHub OIDC token (no stored secrets)
+
+jobs:
+  wif-check:
+    name: "GCP auth (WIF) check"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Authenticate to Google Cloud (keyless, via WIF)
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: gsp-habeeb-dev
+          workload_identity_provider: projects/1048868037255/locations/global/workloadIdentityPools/github/providers/github-actions
+          service_account: gsp-deployer@gsp-habeeb-dev.iam.gserviceaccount.com
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Show active identity
+        run: gcloud auth list --filter=status:ACTIVE --format="value(account)"
+
+      - name: "Allowed: read the Artifact Registry repo"
+        run: gcloud artifacts repositories describe ground-station --location=us-central1 --format="value(name)"
+
+      - name: "Denied: read the Terraform state bucket"
+        run: |
+          out=$(gcloud storage ls gs://gsp-habeeb-dev-tfstate 2>&1) && { echo "::error::deployer CAN read Terraform state"; exit 1; }
+          echo "$out" | grep -qiE "403|permission|denied" || { echo "::error::failed for an unexpected reason: $out"; exit 1; }
+          echo "OK: state bucket access denied (403)"
+
+      - name: "Denied: list service accounts"
+        run: |
+          out=$(gcloud iam service-accounts list 2>&1) && { echo "::error::deployer CAN list service accounts"; exit 1; }
+          echo "$out" | grep -qiE "403|permission|denied" || { echo "::error::failed for an unexpected reason: $out"; exit 1; }
+          echo "OK: listing service accounts denied (403)"
