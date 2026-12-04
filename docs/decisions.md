@@ -44,82 +44,6 @@ later improvement.
 ## Deterministic tests
 Tests use a fixed TLE and a frozen clock instead of live data, so they give
 the same result every run and don't depend on the network.
-EOF#
-
-cat >> docs/build-log.md <<'EOF'
-
-## Stage 2 — Ground Station API and Docker (28 Nov 2026)
-
-**What I did**
-- Added a FastAPI service that predicts ISS passes over a latitude/longitude
-  using Skyfield, with `/passes`, `/healthz` and Prometheus `/metrics`.
-  The application code was written with AI assistance; I reviewed it, ran
-  it and can explain how it works.
-- Wrote a script that downloads current ISS orbit data (TLE) from CelesTrak
-  and checks it is valid before replacing the old file.
-- Managed dependencies with uv and a lock file; 16 pytest tests pass, and
-  ruff lint and format checks are clean.
-- Built a multi-stage Docker image (331 MB) that runs as a non-root user and
-  includes a HEALTHCHECK. I confirmed the container reported "healthy",
-  that `id` showed uid 999 rather than root, and that /app contained only
-  the virtual environment.
-
-**What went wrong**
-- The bundled orbit data was a 2008 placeholder, which gives meaningless
-  predictions. I replaced it with current data and the API now reports how
-  old the data is.
-
-**What I learned**
-- TLE orbit data goes out of date within days, so data freshness has to be
-  part of the design.
-- The container logs showed health checks from 127.0.0.1 (inside the
-  container) and my request from 172.17.0.1 (Docker's bridge gateway).
-
-## uv for Python dependencies
-uv replaces pip and venv and writes a lock file (uv.lock) that pins every
-package version. Docker and CI install from the lock file, so builds are
-repeatable.
-
-## Multi-stage Docker image, non-root user
-The first stage installs dependencies; the second copies only the finished
-virtual environment into a clean python:3.14-slim image. The final image has
-no source tree, tests or build tools, and runs as an unprivileged user (uid
-999), which limits the damage if the app were compromised. The container
-listens on $PORT (default 8080) because Cloud Run sets that variable.
-
-## Orbit data baked into the image
-The ISS TLE is downloaded by a script and included at build time, so the
-service works without calling an external API. The trade-off is that the data
-ages: the API reports `tle_age_days` and `tle_stale` (true after 14 days), and
-the image needs rebuilding to refresh it. Automating that is a possible
-later improvement.
-
-## Deterministic tests
-Tests use a fixed TLE and a frozen clock instead of live data, so they give
-the same result every run and don't depend on the network.
-
-## uv for Python dependencies
-uv replaces pip and venv and writes a lock file (uv.lock) that pins every
-package version. Docker and CI install from the lock file, so builds are
-repeatable.
-
-## Multi-stage Docker image, non-root user
-The first stage installs dependencies; the second copies only the finished
-virtual environment into a clean python:3.14-slim image. The final image has
-no source tree, tests or build tools, and runs as an unprivileged user (uid
-999), which limits the damage if the app were compromised. The container
-listens on $PORT (default 8080) because Cloud Run sets that variable.
-
-## Orbit data baked into the image
-The ISS TLE is downloaded by a script and included at build time, so the
-service works without calling an external API. The trade-off is that the data
-ages: the API reports `tle_age_days` and `tle_stale` (true after 14 days), and
-the image needs rebuilding to refresh it. Automating that is a possible
-later improvement.
-
-## Deterministic tests
-Tests use a fixed TLE and a frozen clock instead of live data, so they give
-the same result every run and don't depend on the network.
 
 ## SHA-pinned Actions and checksum-pinned tools
 Git tags can be moved. In March 2026 the trivy-action repository was
@@ -155,3 +79,16 @@ to pass CI.
 - **nginx image:** `nginx:1.30-alpine` (1.30 is the current stable branch). Running version 1.30.8, digest at pull time `nginx@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3`. Published on 127.0.0.1 only.
 - **mTLS:** `ssl_verify_client on`, `ssl_verify_depth 2` (nginx's default of 1 is too short for leaf → intermediate → root), client CA file = intermediate + root.
 - **Revocation by CRL**, with CRLs for both the intermediate and the root (nginx checks every CA in the chain). Operational risk: CRLs expire after 30 days (next update 1 Jan 2027); if not regenerated, every client cert is rejected. OCSP not used; it is unnecessary for a local lab.
+
+## Stage 5 – Terraform foundations on GCP
+
+- **Region us-central1 for state, Artifact Registry and (later) Cloud Run.** The Cloud Storage free tier only covers us-east1, us-west1 and us-central1, and Cloud Run's us-central1 is Tier 1 pricing (London is Tier 2). Keeping everything in one region also makes image pulls free. Trade-off: data sits in the US. For real UK defence work I would choose europe-west2 for data residency.
+- **Separate `infra/bootstrap` root for the state bucket.** Destroying the app infrastructure can never delete the bucket holding its own state.
+- **State bucket hardening:** versioning (keep 5 old versions), uniform bucket-level access, public access prevention enforced, `prevent_destroy`. State can contain sensitive values.
+- **Immutable image tags.** Images will be tagged with the git commit SHA, never `latest`, so a tag always means exactly one build.
+- **Container Scanning API left off.** It charges per image; Trivy in CI already scans for free.
+- **APIs use `disable_on_destroy = false`.** Switching APIs off during a destroy can break other resources.
+- **Least privilege:** the deployer has `artifactregistry.writer` on one repository, not the project. The runtime account has no roles, so Cloud Run never falls back to the default Compute Engine account (historically granted Editor).
+- **No service account keys.** CI authenticates with Workload Identity Federation via service account impersonation (needed for OAuth access tokens for docker push and deploys).
+- **WIF locked by immutable IDs** (`repository_id` and `repository_owner_id`), with two locks: the provider's attribute condition and the IAM binding on the deployer.
+- **Known gap, fixed in Stage 6:** any workflow in this repo (any branch or PR) can currently impersonate the deployer. That is acceptable while it can only push images. Before it can deploy, access will be limited to `main` with an approval gate.
