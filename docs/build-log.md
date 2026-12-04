@@ -173,3 +173,29 @@ security controls:
 The OpenSSL configs, nginx and Compose files and commands were drafted with AI assistance; I ran every step and checked each result myself.
 
 Screenshots: `stage4-tls-chain.png`, `stage4-mtls-tests.png`, `stage4-crl-revoked.png`, `stage4-cert-replaced.png`.
+
+## Stage 5 – Terraform foundations on GCP (4 Dec 2026)
+
+**What I did**
+- Created a GCS remote state bucket with Terraform (versioned, uniform access, public access prevention enforced, `prevent_destroy`), first with local state, then moved the state into the bucket with `terraform init -migrate-state`.
+- Enabled the APIs I need and created an Artifact Registry Docker repo with immutable tags and cleanup policies (keep 3 newest, delete older than 1 day) to stay under the 0.5 GB free tier.
+- Created two service accounts: `gsp-deployer` (can push to this one repo only) and `gsp-runtime` (no roles yet). No service account keys exist.
+- Set up Workload Identity Federation so GitHub Actions can impersonate the deployer without any stored secret, locked to my repo by its numeric repository and owner IDs.
+- Added a CI workflow that signs in via WIF and runs one allowed test and two denied tests. The denied tests check for a real 403, not just any failure.
+- The Terraform code and the workflow were written with AI assistance. I reviewed every plan before applying it and checked each result from outside Terraform with `gcloud`.
+
+**What went wrong**
+- `gcloud auth list` showed no credentialed accounts, so I had to log in again. I learned that Terraform doesn't use the gcloud login at all; it needs Application Default Credentials, which are separate.
+- I pasted HCL straight into the terminal instead of into nano, and bash tried to run it as commands (harmless). I switched to heredocs (`cat > file`).
+- My first WIF plan still contained the placeholder text `PASTE_REPO_ID`. I caught it while reviewing the plan, before applying. I then fetched the IDs with `curl` + `jq` and filled them in with `sed`, so nothing relied on hand-editing.
+- `git log --show-signature` said "No signature". The commit was actually signed; git just had no `allowedSignersFile` to verify against. I confirmed the signature was in the commit object and then configured `~/.config/git/allowed_signers`.
+- A GitHub releases page showed provider 8.9.0, but the Terraform Registry API returned 8.12.0. I trusted the registry.
+- When two pasted heredocs ran together, shell commands ended up inside my docs. I caught it by grepping the docs for stray commands, restored the files with `git restore` and redid them one paste at a time.
+
+**What I learned**
+- The bootstrap problem: the state bucket can't store its own state until it exists, so create it with local state, then migrate.
+- Remote state gives locking. I saw `Acquiring state lock` on every plan.
+- Applying a saved plan file (`plan -out` then `apply <file>`) guarantees that what I reviewed is exactly what runs.
+- In Artifact Registry cleanup policies, KEEP always wins over DELETE.
+- GitHub repo names can be re-registered but numeric IDs can't, so WIF conditions should use IDs.
+- Least privilege is proven by testing what is *denied*, not just what works.
