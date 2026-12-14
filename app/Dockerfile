@@ -2,7 +2,7 @@
 
 # ---------- Stage 1: build ----------
 # Installs dependencies into a virtual environment. Build tools stay in this stage.
-FROM python:3.14-slim AS build
+FROM python:3.15-slim AS build
 COPY --from=ghcr.io/astral-sh/uv:0.13 /uv /bin/uv
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -20,7 +20,7 @@ RUN uv sync --locked --no-dev --no-editable
 
 # ---------- Stage 2: runtime ----------
 # Only the finished virtual environment is copied across: no uv, no source tree, no tests.
-FROM python:3.14-slim AS runtime
+FROM python:3.15-slim AS runtime
 RUN groupadd --system app && useradd --system --gid app --no-create-home app
 COPY --from=build --chown=app:app /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH" \
