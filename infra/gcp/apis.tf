@@ -6,6 +6,7 @@ resource "google_project_service" "enabled" {
     "iamcredentials.googleapis.com",       # short-lived tokens for CI (no keys)
     "sts.googleapis.com",                  # swaps GitHub's OIDC token for a Google token
     "artifactregistry.googleapis.com",     # container images
+    "run.googleapis.com",                  # Cloud Run (serverless containers)
   ])
 
   service            = each.value
