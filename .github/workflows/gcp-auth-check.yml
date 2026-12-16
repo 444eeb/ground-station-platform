@@ -1,5 +1,9 @@
 name: GCP auth check
 
+# Since Stage 6, only jobs in the `production` environment may impersonate gsp-deployer
+# (WIF binding on the exact OIDC `sub`). This workflow proves the opposite: from a PR,
+# or a manual run outside that environment, impersonation must be DENIED.
+# The job fails if impersonation works, or if it fails for any other reason.
 on:
   pull_request:
     paths:
@@ -13,7 +17,7 @@ permissions:
 
 jobs:
   wif-check:
-    name: "GCP auth (WIF) check"
+    name: "GCP auth (WIF) denied outside production"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,20 +34,12 @@ jobs:
       - name: Set up gcloud
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
-      - name: Show active identity
-        run: gcloud auth list --filter=status:ACTIVE --format="value(account)"
-
-      - name: "Allowed: read the Artifact Registry repo"
-        run: gcloud artifacts repositories describe ground-station --location=us-central1 --format="value(name)"
-
-      - name: "Denied: read the Terraform state bucket"
+      - name: "Denied: impersonate gsp-deployer outside production"
         run: |
-          out=$(gcloud storage ls gs://gsp-habeeb-dev-tfstate 2>&1) && { echo "::error::deployer CAN read Terraform state"; exit 1; }
-          echo "$out" | grep -qiE "403|permission|denied" || { echo "::error::failed for an unexpected reason: $out"; exit 1; }
-          echo "OK: state bucket access denied (403)"
-
-      - name: "Denied: list service accounts"
-        run: |
-          out=$(gcloud iam service-accounts list 2>&1) && { echo "::error::deployer CAN list service accounts"; exit 1; }
-          echo "$out" | grep -qiE "403|permission|denied" || { echo "::error::failed for an unexpected reason: $out"; exit 1; }
-          echo "OK: listing service accounts denied (403)"
+          echo "Context: event=${GITHUB_EVENT_NAME} ref=${GITHUB_REF}"
+          if out=$(gcloud artifacts repositories describe ground-station --location=us-central1 --format="value(name)" 2>&1); then
+            echo "::error::impersonation WORKED outside production: WIF binding is too broad"
+            exit 1
+          fi
+          echo "$out" | grep -q "iam.serviceAccounts.getAccessToken" || { echo "::error::failed for an unexpected reason: $out"; exit 1; }
+          echo "OK: impersonation of gsp-deployer denied (iam.serviceAccounts.getAccessToken)"
