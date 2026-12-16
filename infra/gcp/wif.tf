@@ -28,11 +28,13 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   }
 }
 
-# Allow identities from my repo to impersonate the deployer service account.
+# Only jobs in the `production` environment (needs my approval, runs from main only)
+# can impersonate the deployer. PRs, other branches and other jobs get a different
+# `sub` (e.g. ...:pull_request) and are denied.
 resource "google_service_account_iam_member" "deployer_wif" {
   service_account_id = google_service_account.deployer.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository_id/${local.github_repository_id}"
+  member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/subject/${local.github_production_sub}"
 }
 
 output "wif_provider" {
