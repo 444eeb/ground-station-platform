@@ -16,8 +16,8 @@ def fixed_now(monkeypatch):
     monkeypatch.setattr(main, "now_utc", lambda: datetime(2008, 9, 20, 12, 0, tzinfo=UTC))
 
 
-def test_healthz():
-    r = client.get("/healthz")
+def test_health():
+    r = client.get("/health")
     assert r.status_code == 200
     assert r.json() == {"status": "ok"}
 
@@ -53,7 +53,7 @@ def test_invalid_input_rejected(params):
 
 
 def test_metrics_exposed_and_counting():
-    client.get("/healthz")
+    client.get("/health")
     text = client.get("/metrics").text
     assert "gs_http_requests_total" in text
-    assert 'path="/healthz"' in text
+    assert 'path="/health"' in text

@@ -40,12 +40,12 @@ def info() -> dict:
         "service": "ground-station-api",
         "version": __version__,
         "satellite": SATELLITE.name,
-        "endpoints": ["/passes", "/healthz", "/metrics", "/docs"],
+        "endpoints": ["/passes", "/health", "/metrics", "/docs"],
     }
 
 
-@app.get("/healthz")
-def healthz() -> dict:
+@app.get("/health")
+def health() -> dict:
     return {"status": "ok"}
 
 
