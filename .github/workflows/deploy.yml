@@ -70,16 +70,18 @@ jobs:
 
       - name: "Least privilege: deployer must be denied elsewhere"
         run: |
+          # Usage: must_be_denied <missing permission> <command...>
           must_be_denied() {
+            permission="$1"; shift
             if out=$("$@" 2>&1); then
               echo "::error::should have been denied: $*"
               exit 1
             fi
-            grep -Eq "403|PERMISSION_DENIED" <<< "$out" || { echo "::error::failed for an unexpected reason: $out"; exit 1; }
-            echo "OK, denied: $*"
+            grep -Fq "${permission}" <<< "$out" || { echo "::error::failed for an unexpected reason: $out"; exit 1; }
+            echo "OK, denied (${permission}): $*"
           }
-          must_be_denied gcloud storage ls gs://gsp-habeeb-dev-tfstate
-          must_be_denied gcloud iam service-accounts list
+          must_be_denied storage.objects.list gcloud storage ls gs://gsp-habeeb-dev-tfstate
+          must_be_denied iam.serviceAccounts.list gcloud iam service-accounts list
 
       - name: Push image
         id: push
