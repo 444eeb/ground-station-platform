@@ -1,0 +1,109 @@
+name: Deploy
+
+# Builds the image, scans it, pushes it, and deploys it to Cloud Run.
+# Runs only from main, and only after a manual approval (`production` environment).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time, and never cancel one half-way through.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  REGION: us-central1
+  SERVICE: ground-station-api
+  REGISTRY: us-central1-docker.pkg.dev
+  IMAGE: us-central1-docker.pkg.dev/gsp-habeeb-dev/ground-station/api
+  # Same pinned version and checksum as ci.yml.
+  TRIVY_VERSION: "0.76.2"
+  TRIVY_SHA256: "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"
+
+jobs:
+  deploy:
+    name: Build and deploy to Cloud Run
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    permissions:
+      contents: read
+      id-token: write # lets the job request a GitHub OIDC token (no stored secrets)
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Build and scan BEFORE logging in to Google Cloud, so no credentials
+      # file exists yet that could end up in the image.
+      - name: Build Docker image
+        run: docker build --provenance=false -t "${IMAGE}:${GITHUB_SHA}" app
+
+      - name: Install Trivy (checksum verified)
+        run: |
+          file="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSLO "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${file}"
+          echo "${TRIVY_SHA256}  ${file}" | sha256sum --check
+          tar -xzf "${file}" trivy
+          sudo install -m 0755 trivy /usr/local/bin/trivy
+
+      - name: Scan the image that will be deployed
+        run: trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "${IMAGE}:${GITHUB_SHA}"
+
+      - name: Authenticate to Google Cloud (keyless, via WIF)
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          project_id: gsp-habeeb-dev
+          workload_identity_provider: projects/1048868037255/locations/global/workloadIdentityPools/github/providers/github-actions
+          service_account: gsp-deployer@gsp-habeeb-dev.iam.gserviceaccount.com
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: "Least privilege: deployer must be denied elsewhere"
+        run: |
+          must_be_denied() {
+            if out=$("$@" 2>&1); then
+              echo "::error::should have been denied: $*"
+              exit 1
+            fi
+            grep -Eq "403|PERMISSION_DENIED" <<< "$out" || { echo "::error::failed for an unexpected reason: $out"; exit 1; }
+            echo "OK, denied: $*"
+          }
+          must_be_denied gcloud storage ls gs://gsp-habeeb-dev-tfstate
+          must_be_denied gcloud iam service-accounts list
+
+      - name: Push image
+        id: push
+        run: |
+          gcloud auth configure-docker "${REGISTRY}" --quiet
+          # Tags are immutable: on a re-run of the same commit, reuse the image already there.
+          if docker buildx imagetools inspect "${IMAGE}:${GITHUB_SHA}" > /dev/null 2>&1; then
+            echo "Image for this commit already exists, reusing it"
+          else
+            docker push "${IMAGE}:${GITHUB_SHA}"
+          fi
+          digest=$(docker buildx imagetools inspect "${IMAGE}:${GITHUB_SHA}" --format '{{json .Manifest}}' | jq -er .digest)
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Deploy the exact image (by digest)
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: gcloud run services update "${SERVICE}" --region "${REGION}" --image "${IMAGE}@${DIGEST}" --quiet
+
+      - name: Smoke test the live service
+        run: |
+          url=$(gcloud run services describe "${SERVICE}" --region "${REGION}" --format 'value(status.url)')
+          echo "Live at ${url}"
+          curl -fsS --retry 5 --retry-all-errors --max-time 30 "${url}/health" | jq -e '.status == "ok"'
+          curl -fsS --max-time 30 "${url}/passes?lat=51.5072&lon=-0.1276" > passes.json
+          jq -e '{satellite, count, tle_epoch, tle_age_days, tle_stale}' passes.json
+          jq -e '.tle_stale == false' passes.json > /dev/null || echo "::warning::orbit data is stale: run app/scripts/update-tle.sh"
